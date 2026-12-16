@@ -30,17 +30,64 @@ On startup the server logs `WARNING: Missing JWT env vars: ...` and lists every 
 
 `SESSION_SECRET` appears in `docker-compose.yml` and older notes, but the app does not read it.
 
-**Adding a player** takes two code changes and one token: add them to the list in `scripts/init-db.js`, add a matching entry in `server/jwt-config.js`, and set their `JWT_<USERNAME>`. Without the last two the player can still play, without video.
+**Adding a player** takes one code change and one token: add them to `server/players.js` (the seed and the token lookup both read it), then sign their `JWT_<USERNAME>` with `npm run jaas -- sign --only <username>` and set it. Without the token the player can still play, without video.
 
 ### Video tokens
 
-The tokens come from the 8x8 JaaS console (<https://jaas.8x8.vc>), under the app whose ID appears in `client/src/components/VideoRoom.jsx`. A new token should match the existing ones:
+Each token is a JWT for the 8x8 JaaS app whose ID appears in `client/src/components/VideoRoom.jsx`: room `MMPPoker`, the player's display name, moderator rights, signed with RS256 by one of the app's API keys. `/community` gets its own token without moderator rights.
 
-- Room `MMPPoker`
-- The player's display name as the user name, with moderator rights
-- Signed with RS256 by a JaaS API key belonging to that app. Each existing token uses its own API key
+**The tokens issued in November 2025 expire on 2027-01-01.** Video stops for everyone that day until they are replaced.
 
-**All tokens issued in November 2025 expire on 2027-01-01.** Video stops working for everyone on that date until they are replaced. Give a new token a later expiry, and replace the others before then.
+#### Rotating them with `npm run jaas`
+
+`scripts/jaas-tokens.js` signs every token locally with Node's built-in crypto. Nothing is sent anywhere, and nothing secret is committed: everything it reads or writes lives in `.jaas/`, which is in `.gitignore` and `.dockerignore`, and it refuses a private key at any tracked path in the repository.
+
+One-time setup, or whenever you want to retire the signing key:
+
+```bash
+npm run jaas -- keygen            # writes .jaas/private.pem (mode 600) and .jaas/public.pem
+```
+
+In the JaaS console (<https://jaas.8x8.vc>) open **API Keys → Add API key**, upload `.jaas/public.pem`, and copy the key ID it shows. Then:
+
+```bash
+echo 'JAAS_KID=<key id>' > .jaas/config.env
+```
+
+You can instead let the console generate a key pair and download its private key; save it as `.jaas/private.pem`, or point `JAAS_PRIVATE_KEY_FILE` (or `--key-file`) at it wherever you keep it. `JAAS_PRIVATE_KEY` may hold the PEM itself, for a password manager or CI secret.
+
+Each rotation:
+
+```bash
+npm run jaas -- sign --expires 30d   # or 14d, 12h, 2027-03-01 ...; default 30d
+npm run jaas -- check                # who each token is for, and when it expires
+```
+
+`sign` writes all thirteen `JWT_*` lines to `.jaas/tokens.env`. `--only gary,evan` signs a subset, `--stdout` prints instead of writing, and `npm run jaas -- help` lists the rest. `check` also reads any env file (`npm run jaas -- check .env`) and with `--public-key .jaas/public.pem` verifies the signatures.
+
+Shorter expiry limits the damage of a leaked token, but JaaS has no per-token revocation. To cut off every outstanding token at once, `keygen` a new key, sign with it, deploy, then delete the old API key in the console.
+
+#### Getting new tokens to DigitalOcean
+
+Production reads the tokens only from the app's environment variables, so a rotation is an env-var change. App Platform redeploys when they change, and **a redeploy wipes the game and every login** (see below), so rotate between game nights.
+
+Either way works:
+
+- **Dashboard.** Settings → App-Level Environment Variables → Edit. Paste each value from `.jaas/tokens.env`, keep **Encrypt** ticked, and save.
+- **doctl.** Let the tool write the whole spec for you:
+
+  ```bash
+  doctl apps list                                                   # find the app ID
+  doctl apps spec get <app-id> --format json > .jaas/live-spec.json
+  npm run jaas -- sign --expires 30d --do-spec .jaas/live-spec.json # writes .jaas/app-spec.json
+  doctl apps update <app-id> --spec .jaas/app-spec.json
+  ```
+
+  Only the `JWT_*` entries change, and they are stored as encrypted `SECRET` values. Other encrypted values in the downloaded spec (`EV[...]`) go back unchanged.
+
+After the deploy, follow the checks below, then run `npm run jaas -- check` on your copy to note the next expiry date. Delete `.jaas/tokens.env` and the spec files if you prefer not to keep them; `sign` recreates them.
+
+For the self-hosted Docker setup, copy the lines into `.env` and run `docker-compose up -d`.
 
 ## DigitalOcean App Platform (production)
 

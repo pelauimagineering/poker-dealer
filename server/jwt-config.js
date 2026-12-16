@@ -5,22 +5,13 @@
  * Provides functions to retrieve and validate JWT tokens for users and the community display.
  */
 
-const JWT_MAPPING = {
-    'gary': process.env.JWT_GARY,
-    'neave': process.env.JWT_NEAVE,
-    'harish': process.env.JWT_HARISH,
-    'chris': process.env.JWT_CHRIS,
-    'tony': process.env.JWT_TONY,
-    'seymour': process.env.JWT_SEYMOUR,
-    'kerwin': process.env.JWT_KERWIN,
-    'wayne': process.env.JWT_WAYNE,
-    'dee': process.env.JWT_DEE,
-    'lorenzo': process.env.JWT_LORENZO,
-    'jb': process.env.JWT_JB,
-    'evan': process.env.JWT_EVAN
-};
+const { PLAYERS, jwtEnvName, COMMUNITY_JWT_ENV } = require('./players');
 
-const COMMUNITY_JWT = process.env.JWT_COMMUNITY;
+const JWT_MAPPING = Object.fromEntries(
+    PLAYERS.map(({ user_name }) => [user_name, process.env[jwtEnvName(user_name)]])
+);
+
+const COMMUNITY_JWT = process.env[COMMUNITY_JWT_ENV];
 
 /**
  * Get JWT token for a specific user
@@ -61,13 +52,13 @@ function validateJwtConfig() {
     // Check user JWTs
     Object.keys(JWT_MAPPING).forEach(userName => {
         if (!JWT_MAPPING[userName]) {
-            missing.push(`JWT_${userName.toUpperCase()}`);
+            missing.push(jwtEnvName(userName));
         }
     });
 
     // Check community JWT
     if (!COMMUNITY_JWT) {
-        missing.push('JWT_COMMUNITY');
+        missing.push(COMMUNITY_JWT_ENV);
     }
 
     return {

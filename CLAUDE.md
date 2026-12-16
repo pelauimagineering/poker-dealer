@@ -18,6 +18,7 @@ npm start            # Start server (http://localhost:3000)
 npm test             # Sync regression tests (real server, scratch DB)
 npm run start:reset  # Start with clean state (clears game + sessions)
 npm run dev          # Development mode with watch
+npm run jaas -- help # Sign/rotate/check the 8x8 JaaS video tokens (secrets in .jaas/)
 
 # Docker
 docker-compose up -d                                    # Start containerized
@@ -34,6 +35,7 @@ docker-compose exec poker-dealer node scripts/init-db.js  # Init DB in container
 - `server/game/deck.js` - Card/Deck classes with shuffle implementation
 - `server/db.js` - SQLite operations (users, sessions, game_state)
 - `server/auth.js` - Session-based authentication
+- `server/players.js` - The player roster, shared by the DB seed, `jwt-config.js` and `scripts/jaas-tokens.js`
 
 ### Client-Side (React 19 + Tailwind 4, built with Vite)
 - `client/src/main.jsx` - Entry; mounts the page named in the server's boot data

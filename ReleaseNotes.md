@@ -1,5 +1,16 @@
 # Release Notes - Poker Dealer
 
+## 2026-12-16 - claude/project-thread-1xj2x9
+
+### New: `npm run jaas` to rotate the video tokens
+
+- `scripts/jaas-tokens.js` signs fresh 8x8 JaaS tokens for every player and the community screen, with any expiry (`--expires 30d`), using Node's built-in crypto and no new dependencies
+- `keygen` makes a local RSA key pair to upload to JaaS; `check` shows each token's user, key and expiry
+- `--do-spec` writes a DigitalOcean app spec with the new tokens as encrypted secrets, ready for `doctl apps update`
+- Keys and tokens live in `.jaas/`, which git and Docker ignore
+- The player list now lives in `server/players.js`, read by the database seed, the token lookup and the tool, so adding a player is one code change
+- `DEPLOYMENT.md` explains the rotation and how the tokens reach the live app
+
 ## 2026-11-24 - bugfix/reset-flag-stale-game
 
 ### Fix: `--reset` did not clear a game in progress
