@@ -3,6 +3,7 @@ const sqlite3 = require('sqlite3').verbose();
 const bcrypt = require('bcrypt');
 const fs = require('fs');
 const path = require('path');
+const { PLAYERS } = require('../server/players');
 
 // Same rule as server/db.js, so this script always prepares the file the server opens
 const DB_PATH = process.env.DATABASE_PATH || path.join(__dirname, '..', 'database', 'poker-dealer.db');
@@ -94,20 +95,7 @@ db.exec(schema, (err) => {
     // Seed users
     console.log('Seeding users...');
 
-    const allUsers = [
-        { display_name: 'Gary', user_name: 'gary' },
-        { display_name: 'Neave', user_name: 'neave' },
-        { display_name: 'Harish', user_name: 'harish' },
-        { display_name: 'Chris', user_name: 'chris' },
-        { display_name: 'Tony', user_name: 'tony' },
-        { display_name: 'Seymour', user_name: 'seymour' },
-        { display_name: 'Kerwin', user_name: 'kerwin' },
-        { display_name: 'Wayne', user_name: 'wayne' },
-        { display_name: 'Dee', user_name: 'dee' },
-        { display_name: 'Lorenzo', user_name: 'lorenzo' },
-        { display_name: 'JB', user_name: 'jb' },
-        { display_name: 'Evan', user_name: 'evan' }
-    ];
+    const allUsers = PLAYERS;
 
     const insertUser = db.prepare('INSERT OR IGNORE INTO users (display_name, user_name) VALUES (?, ?)');
 

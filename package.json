@@ -10,7 +10,8 @@
     "db:init": "node scripts/init-db.js",
     "test": "node --test test/*.test.js",
     "build": "vite build",
-    "build:watch": "vite build --watch"
+    "build:watch": "vite build --watch",
+    "jaas": "node scripts/jaas-tokens.js"
   },
   "keywords": [
     "poker",

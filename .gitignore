@@ -49,3 +49,7 @@ docker-compose.override.yml
 
 # Built React client (npm run build)
 public/app/
+
+# JaaS signing key, config and generated tokens (scripts/jaas-tokens.js)
+.jaas/
+*.pem
