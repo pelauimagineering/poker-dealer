@@ -34,8 +34,9 @@ Usage: npm run jaas -- <command> [options]
 Commands
   keygen            Make a new RSA key pair for a JaaS API key
   sign              Sign new tokens and write them as JWT_<USER>=... lines
-  check [file]      Decode tokens from an env file (default: .jaas/tokens.env)
-                    and show each one's user, room, key and expiry
+  check [file|-]    Decode tokens and show each one's user, room, key and expiry.
+                    Reads the file given, "-" for stdin, or else .jaas/tokens.env
+                    and then .env
   help              Show this text
 
 Key and app (flags win over env vars; .jaas/config.env is read if present)
@@ -173,11 +174,14 @@ function buildClaims({ appId, room, name, id, moderator, now, exp }) {
     };
 }
 
+/** KEY=value lines (quotes and "export" allowed); a bare JWT on its own line becomes "token N" */
 function parseEnvFile(text) {
     const out = {};
+    let bare = 0;
     for (const line of text.split(/\r?\n/)) {
-        const m = /^\s*(?:export\s+)?([A-Z0-9_]+)\s*=\s*"?([^"\s#]*)"?/.exec(line);
+        const m = /^\s*(?:-\s*)?(?:export\s+)?([A-Za-z0-9_]+)\s*[=:]\s*["']?([^"'\s#]*)["']?/.exec(line);
         if (m) out[m[1]] = m[2];
+        else if (/^\s*eyJ[\w-]+\.[\w-]+\.[\w-]+\s*$/.test(line)) out[`token ${++bare}`] = line.trim();
     }
     return out;
 }
@@ -282,19 +286,33 @@ function cmdSign(values) {
 }
 
 function cmdCheck(values, file) {
-    const source = file || path.join(SECRETS_DIR, 'tokens.env');
     let env;
     if (values['from-env']) {
         env = process.env;
+    } else if (file === '-') {
+        env = parseEnvFile(fs.readFileSync(0, 'utf8'));
     } else {
-        if (!fs.existsSync(source)) fail(`No such file: ${source}`);
+        // Default: the tokens sign wrote, else the app's own .env
+        const candidates = file ? [file] : [path.join(SECRETS_DIR, 'tokens.env'), path.join(ROOT, '.env')];
+        const source = candidates.find((f) => fs.existsSync(f));
+        if (!source) {
+            fail(`No tokens to check: ${candidates.map((f) => path.relative(process.cwd(), f)).join(' and ')} ` +
+                (candidates.length > 1 ? 'do not exist' : 'does not exist') + '.\n' +
+                '  npm run jaas -- check <file>           an env file with JWT_*=... lines\n' +
+                '  pbpaste | npm run jaas -- check -      tokens pasted on stdin (JWT_X=... lines or bare tokens)\n' +
+                '  npm run jaas -- check --from-env       JWT_* variables already in your shell\n' +
+                'DigitalOcean will not show encrypted values again, so live tokens can only be read from a copy you kept.');
+        }
+        console.error(`Reading ${path.relative(process.cwd(), source)}`);
         env = parseEnvFile(fs.readFileSync(source, 'utf8'));
     }
     const publicKey = values['public-key'] ? crypto.createPublicKey(fs.readFileSync(values['public-key'])) : null;
     const expected = [...PLAYERS.map((p) => jwtEnvName(p.user_name)), COMMUNITY_JWT_ENV];
     const now = Date.now() / 1000;
     const rows = [];
-    for (const key of expected) {
+    const extra = Object.keys(env).filter((k) => k.startsWith('token ') ||
+        (/^JWT_/.test(k) && !expected.includes(k)));
+    for (const key of [...expected, ...extra]) {
         const token = env[key];
         if (!token) { rows.push([key, 'MISSING', '', '', '', '']); continue; }
         try {
