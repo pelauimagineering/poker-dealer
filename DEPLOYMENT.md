@@ -63,7 +63,7 @@ npm run jaas -- sign --expires 30d   # or 14d, 12h, 2027-03-01 ...; default 30d
 npm run jaas -- check                # who each token is for, and when it expires
 ```
 
-`sign` writes all thirteen `JWT_*` lines to `.jaas/tokens.env`. `--only gary,evan` signs a subset, `--stdout` prints instead of writing, and `npm run jaas -- help` lists the rest. `check` also reads any env file (`npm run jaas -- check .env`) and with `--public-key .jaas/public.pem` verifies the signatures.
+`sign` writes all thirteen `JWT_*` lines to `.jaas/tokens.env`. `--only gary,evan` signs a subset, `--stdout` prints instead of writing, and `npm run jaas -- help` lists the rest. `check` reads `.jaas/tokens.env`, or `.env` if that is missing. Give it any other file (`check path/to/file`), pipe tokens in (`pbpaste | npm run jaas -- check -`, as `JWT_X=...` lines or bare tokens), or use `--from-env`. Add `--public-key .jaas/public.pem` to verify signatures. DigitalOcean does not show encrypted values again, so to check the live tokens you need the copy you kept when you set them.
 
 Shorter expiry limits the damage of a leaked token, but JaaS has no per-token revocation. To cut off every outstanding token at once, `keygen` a new key, sign with it, deploy, then delete the old API key in the console.
 
