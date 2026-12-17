@@ -327,7 +327,9 @@ function doctl(args, { json = false, inherit = false } = {}) {
 
 function appendConfig(key, value) {
     fs.mkdirSync(SECRETS_DIR, { recursive: true, mode: 0o700 });
-    fs.appendFileSync(CONFIG_FILE, `${key}=${value}\n`, { mode: 0o600 });
+    const existing = fs.existsSync(CONFIG_FILE) ? fs.readFileSync(CONFIG_FILE, 'utf8') : '';
+    const sep = existing && !existing.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(CONFIG_FILE, `${sep}${key}=${value}\n`, { mode: 0o600 });
     process.env[key] = value;
     console.error(`Saved ${key}=${value} to .jaas/config.env`);
 }
