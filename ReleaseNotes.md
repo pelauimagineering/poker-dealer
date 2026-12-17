@@ -1,5 +1,13 @@
 # Release Notes - Poker Dealer
 
+## 2026-12-17 - claude/project-thread-1xj2x9 (2)
+
+### Fix: `jaas:rotate` said doctl was not signed in when it was
+
+- The sign-in check called `doctl account get`, which a token scoped to Apps is not allowed to do. It now checks with `doctl apps list`, the call rotation actually needs
+- The error now shows doctl's own message (doctl prints errors to stdout in JSON mode, which was being dropped) and says whether it was a sign-in or a scope problem
+- `npm run jaas:rotate --dry-run` (without `--`) used to deploy-prompt as if no flag were given. `--dry-run`, `--yes`, `--no-wait` and `--expires` now work either way, and the first line of output says whether it is a dry run
+
 ## 2026-12-17 - claude/project-thread-1xj2x9
 
 ### New: `npm run jaas:rotate`, the whole token rotation in one command

@@ -318,8 +318,10 @@ function doctl(args, { json = false, inherit = false } = {}) {
         fail('doctl is not installed. Install it (macOS: brew install doctl), then run this again.');
     }
     if (r.status !== 0) {
-        const err = new Error(`doctl ${args.join(' ')} failed${r.stderr ? `:\n${r.stderr.trim()}` : ''}`);
-        err.stderr = r.stderr || '';
+        // With --output json, doctl reports errors as JSON on stdout, not stderr
+        const detail = [r.stderr, r.stdout].filter(Boolean).map((t) => t.trim()).filter(Boolean).join('\n');
+        const err = new Error(`doctl ${full.join(' ')} failed (exit ${r.status})${detail ? `:\n${detail}` : ''}`);
+        err.detail = detail || `(no output; exit ${r.status})`;
         throw err;
     }
     return json ? JSON.parse(r.stdout) : r.stdout;
@@ -334,27 +336,38 @@ function appendConfig(key, value) {
     console.error(`Saved ${key}=${value} to .jaas/config.env`);
 }
 
+/**
+ * Check doctl can do what rotate needs, and return the account's apps.
+ * Uses `apps list` rather than `account get`, because a token scoped to
+ * Apps only (all rotate needs) is refused account details.
+ */
 function doPreflight() {
     if (process.env.DIGITALOCEAN_ACCESS_TOKEN) {
         console.error('Note: ignoring DIGITALOCEAN_ACCESS_TOKEN from your shell; using the saved doctl login instead.');
     }
-    const context = process.env.JAAS_DO_CONTEXT || 'poker';
+    const named = process.env.JAAS_DO_CONTEXT;
+    const where = named ? `doctl context "${named}"` : "doctl's current context";
     try {
-        const account = doctl(['account', 'get'], { json: true });
-        console.error(`DigitalOcean: signed in as ${account.email || account.uuid}` +
-            (process.env.JAAS_DO_CONTEXT ? ` (doctl context "${context}")` : ' (doctl\'s current context)'));
+        const apps = doctl(['apps', 'list'], { json: true }) || [];
+        console.error(`DigitalOcean: ${where} can see ${apps.length} app${apps.length === 1 ? '' : 's'}`);
+        return apps;
     } catch (err) {
-        fail(`doctl is not signed in${process.env.JAAS_DO_CONTEXT ? ` for context "${context}"` : ''}.\n` +
-            `${err.stderr.trim()}\n\n` +
-            `Fix: make a token at ${DO_TOKENS_URL} (read + update on Apps is enough), then:\n` +
+        const context = named || 'poker';
+        const denied = /\b401\b|unable to authenticate/i.test(err.detail);
+        const forbidden = /\b403\b|forbidden|scope/i.test(err.detail);
+        fail(`doctl could not list your apps using ${where}.\n\n${err.detail}\n\n` +
+            (forbidden
+                ? `The token works but lacks a scope. Give it read + update on Apps at ${DO_TOKENS_URL}, then:\n`
+                : denied
+                    ? `doctl is not signed in there. Make a token at ${DO_TOKENS_URL} (read + update on Apps), then:\n`
+                    : `See the error above. If it is a sign-in problem, make a token at ${DO_TOKENS_URL}, then:\n`) +
             `  doctl auth init --context ${context}        # paste the token when asked\n` +
-            (process.env.JAAS_DO_CONTEXT ? '' : `  echo 'JAAS_DO_CONTEXT=${context}' >> .jaas/config.env\n`) +
-            'and run this again.');
+            (named ? '' : `  echo 'JAAS_DO_CONTEXT=${context}' >> .jaas/config.env\n`) +
+            `Check with: doctl apps list --context ${context}`);
     }
 }
 
-function findApp() {
-    const apps = doctl(['apps', 'list'], { json: true }) || [];
+function findApp(apps) {
     const wanted = process.env.JAAS_DO_APP_ID;
     if (wanted) {
         const app = apps.find((a) => a.id === wanted);
@@ -384,8 +397,8 @@ async function cmdRotate(values) {
     if (!values.yes && !values['dry-run'] && !process.stdin.isTTY) {
         fail('Not a terminal, so cannot ask before deploying. Pass --yes to go ahead.');
     }
-    doPreflight();
-    const app = findApp();
+    console.error(values['dry-run'] ? 'DRY RUN: nothing will be deployed.' : 'Will deploy after asking you.');
+    const app = findApp(doPreflight());
     const name = app.spec?.name || app.id;
     const url = app.live_url || (app.default_ingress ? app.default_ingress : '');
     console.error(`App: ${name} ${url}`);
@@ -481,6 +494,28 @@ function cmdCheck(values, file) {
     for (const r of [head, ...rows]) console.log(r.map((c, i) => String(c ?? '').padEnd(widths[i])).join('  ').trimEnd());
 }
 
+/**
+ * `npm run jaas:rotate --dry-run` (no `--`) hands the flag to npm, not to us:
+ * npm turns it into npm_config_dry_run=true. Pick those up so both spellings
+ * work, for the flags rotate cares about.
+ */
+function adoptNpmFlags(values, positionals) {
+    if (!process.env.npm_lifecycle_event) return;
+    const npm = (name) => process.env[`npm_config_${name}`];
+    const isTrue = (v) => v === 'true' || v === '1';
+    const adopted = [];
+    if (!values['dry-run'] && isTrue(npm('dry_run'))) { values['dry-run'] = true; adopted.push('--dry-run'); }
+    if (!values.yes && isTrue(npm('yes'))) { values.yes = true; adopted.push('--yes'); }
+    if (!values['no-wait'] && (isTrue(npm('no_wait')) || npm('wait') === 'false')) { values['no-wait'] = true; adopted.push('--no-wait'); }
+    const exp = npm('expires');
+    if (!values.expires && exp) {
+        // "--expires 14d" reaches npm as expires=true with 14d as a separate argument
+        const value = isTrue(exp) ? positionals.find((p, i) => i > 0 && /^\d|^\d{4}-/.test(p)) : exp;
+        if (value) { values.expires = value; adopted.push(`--expires ${value}`); }
+    }
+    if (adopted.length) console.error(`Using ${adopted.join(' ')} (passed to npm; "npm run jaas:rotate -- ${adopted.join(' ')}" is the usual spelling)`);
+}
+
 function main() {
     if (fs.existsSync(CONFIG_FILE)) require('dotenv').config({ path: CONFIG_FILE, quiet: true });
 
@@ -508,6 +543,7 @@ function main() {
         }
     });
     const [command = 'help', arg] = positionals;
+    adoptNpmFlags(values, positionals);
     if (values.help || command === 'help') return console.log(HELP.trim());
     if (command === 'keygen') return cmdKeygen(values);
     if (command === 'sign') return cmdSign(values);

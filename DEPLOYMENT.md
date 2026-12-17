@@ -55,13 +55,20 @@ That one command:
 5. Asks before deploying, because **a redeploy ends any game in progress and logs everyone out**
 6. Deploys, waits for it to finish, verifies the tokens it set, and hits `/api/health`
 
-Then open the video drawer once to confirm. Useful options: `--expires 14d` (or `12h`, `2027-03-01`), `--dry-run` (sign and build the spec, deploy nothing), `--yes` (no question), `--no-wait`. Run `npm run jaas -- help` for all of them.
+Then open the video drawer once to confirm. Options go after `--`, as with any npm script:
+
+```bash
+npm run jaas:rotate -- --dry-run          # sign and build the spec, deploy nothing
+npm run jaas:rotate -- --expires 14d      # or 12h, 2027-03-01; default 30d
+```
+
+`--dry-run`, `--yes`, `--no-wait` and `--expires` also work without the `--`; the tool says when it picked one up that way. The first line of output always says whether this is a dry run. `npm run jaas -- help` lists every option.
 
 Everything is signed locally with Node's built-in crypto. Keys, tokens and settings live in `.jaas/`, which is in `.gitignore` and `.dockerignore`, and the tool refuses a private key at any tracked path in the repository.
 
 #### One-time setup
 
-**doctl.** Install it (`brew install doctl` on macOS). Make a token at <https://cloud.digitalocean.com/account/api/tokens> (read and update on Apps is enough), then:
+**doctl.** Install it (`brew install doctl` on macOS). Make a token at <https://cloud.digitalocean.com/account/api/tokens> (read and update on Apps is enough; the tool only lists, reads and updates apps), then:
 
 ```bash
 doctl auth init --context poker      # paste the token when asked
