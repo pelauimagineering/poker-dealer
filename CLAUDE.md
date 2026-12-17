@@ -18,7 +18,7 @@ npm start            # Start server (http://localhost:3000)
 npm test             # Sync regression tests (real server, scratch DB)
 npm run start:reset  # Start with clean state (clears game + sessions)
 npm run dev          # Development mode with watch
-npm run jaas -- help # Sign/rotate/check the 8x8 JaaS video tokens (secrets in .jaas/)
+npm run jaas:rotate  # Rotate the 8x8 JaaS video tokens on DigitalOcean (npm run jaas -- help for more)
 
 # Docker
 docker-compose up -d                                    # Start containerized
