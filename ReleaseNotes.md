@@ -1,5 +1,14 @@
 # Release Notes - Poker Dealer
 
+## 2026-12-17 - claude/project-thread-1xj2x9
+
+### New: `npm run jaas:rotate`, the whole token rotation in one command
+
+- Checks doctl, finds the app, signs new tokens, swaps them into the app spec as encrypted secrets, asks before deploying, waits for the deploy, then verifies the tokens and the health check
+- Ignores a stray `DIGITALOCEAN_ACCESS_TOKEN` in the shell, which overrode doctl's saved login and failed with 401
+- `.jaas/config.env` can set `JAAS_DO_CONTEXT`, `JAAS_DO_APP_ID` (saved automatically) and `JAAS_EXPIRES`
+- `DEPLOYMENT.md` rewritten around the one command
+
 ## 2026-12-16 - claude/project-thread-1xj2x9
 
 ### New: `npm run jaas` to rotate the video tokens

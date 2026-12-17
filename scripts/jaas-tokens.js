@@ -5,6 +5,7 @@
  *   npm run jaas -- keygen                  make a new RS256 key pair in .jaas/
  *   npm run jaas -- sign --expires 30d      sign a fresh token for every player
  *   npm run jaas -- check [file]            show who each token is for and when it expires
+ *   npm run jaas:rotate                     all of the above, plus the DigitalOcean deploy
  *
  * Run `npm run jaas -- help` for every option. Uses only Node's built-in crypto.
  * Secrets never belong in git: .jaas/ is ignored, and the tool refuses to read
@@ -15,7 +16,8 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
+const readline = require('readline');
 const { parseArgs } = require('util');
 const { PLAYERS, jwtEnvName, COMMUNITY_JWT_ENV } = require('../server/players');
 
@@ -32,6 +34,9 @@ const HELP = `
 Usage: npm run jaas -- <command> [options]
 
 Commands
+  rotate            The whole rotation in one go: check doctl, sign new tokens,
+                    put them on the DigitalOcean app, wait for the deploy, check.
+                    Asks before deploying. Also: npm run jaas:rotate
   keygen            Make a new RSA key pair for a JaaS API key
   sign              Sign new tokens and write them as JWT_<USER>=... lines
   check [file|-]    Decode tokens and show each one's user, room, key and expiry.
@@ -48,7 +53,7 @@ Key and app (flags win over env vars; .jaas/config.env is read if present)
 
 sign
   --expires <when>     A duration (90m, 12h, 30d, 6w) or a date/time (2027-02-01).
-                       Default: ${DEFAULT_EXPIRES}
+                       Default: JAAS_EXPIRES, else ${DEFAULT_EXPIRES}
   --room <name>        Room the token admits to. Default: ${DEFAULT_ROOM}
   --only <a,b>         Only these user names (and "community")
   --no-community       Skip the ${COMMUNITY_JWT_ENV} token
@@ -59,6 +64,14 @@ sign
                        "doctl apps spec get <app> --format json") with the
                        tokens set as encrypted SECRET env vars
   --do-spec-out <path> Where that copy goes. Default: .jaas/app-spec.json
+
+rotate (takes the sign options too)
+  -y, --yes            Do not ask before deploying
+  --dry-run            Sign and write .jaas/app-spec.json, but deploy nothing
+  --no-wait            Start the deploy and return without waiting
+
+  .jaas/config.env may also set JAAS_EXPIRES (default expiry), JAAS_DO_CONTEXT
+  (doctl login to use) and JAAS_DO_APP_ID (saved automatically the first time)
 
 keygen
   --out <dir>          Where to write private.pem and public.pem. Default: .jaas/
@@ -238,7 +251,7 @@ function cmdSign(values) {
 
     const privateKey = loadPrivateKey(values['key-file'] || process.env.JAAS_PRIVATE_KEY_FILE);
     const now = Math.floor(Date.now() / 1000);
-    const exp = parseExpiry(values.expires || DEFAULT_EXPIRES, now);
+    const exp = parseExpiry(values.expires || process.env.JAAS_EXPIRES || DEFAULT_EXPIRES, now);
     const room = values.room || DEFAULT_ROOM;
 
     const only = values.only ? new Set(values.only.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean)) : null;
@@ -267,10 +280,10 @@ function cmdSign(values) {
         `# Room ${room}. Expire ${expiresAt}\n` +
         Object.entries(tokens).map(([k, v]) => `${k}=${v}`).join('\n') + '\n';
 
+    const out = values.out || path.join(SECRETS_DIR, 'tokens.env');
     if (values.stdout) {
         process.stdout.write(body);
     } else {
-        const out = values.out || path.join(SECRETS_DIR, 'tokens.env');
         writeSecret(out, body);
         console.error(`Wrote ${Object.keys(tokens).length} tokens to ${path.relative(process.cwd(), out)} (mode 600)`);
     }
@@ -283,6 +296,135 @@ function cmdSign(values) {
         console.error('Apply it with: doctl apps update <app-id> --spec ' + path.relative(process.cwd(), out));
     }
     console.error(`Tokens expire ${expiresAt}`);
+    return { tokens, expiresAt, out, publicKey: crypto.createPublicKey(privateKey) };
+}
+
+// ---------------------------------------------------------------- rotate
+
+const DO_TOKENS_URL = 'https://cloud.digitalocean.com/account/api/tokens';
+
+/**
+ * Run doctl. A DIGITALOCEAN_ACCESS_TOKEN in the shell silently overrides the
+ * saved doctl login, and a stale one fails with 401, so it is left out: the
+ * tool always uses a saved doctl context (JAAS_DO_CONTEXT, or doctl's current one).
+ */
+function doctl(args, { json = false, inherit = false } = {}) {
+    const env = { ...process.env };
+    delete env.DIGITALOCEAN_ACCESS_TOKEN;
+    const context = process.env.JAAS_DO_CONTEXT;
+    const full = [...args, ...(context ? ['--context', context] : []), ...(json ? ['--output', 'json'] : [])];
+    const r = spawnSync('doctl', full, { env, encoding: 'utf8', stdio: inherit ? 'inherit' : 'pipe', maxBuffer: 64 * 1024 * 1024 });
+    if (r.error && r.error.code === 'ENOENT') {
+        fail('doctl is not installed. Install it (macOS: brew install doctl), then run this again.');
+    }
+    if (r.status !== 0) {
+        const err = new Error(`doctl ${args.join(' ')} failed${r.stderr ? `:\n${r.stderr.trim()}` : ''}`);
+        err.stderr = r.stderr || '';
+        throw err;
+    }
+    return json ? JSON.parse(r.stdout) : r.stdout;
+}
+
+function appendConfig(key, value) {
+    fs.mkdirSync(SECRETS_DIR, { recursive: true, mode: 0o700 });
+    const existing = fs.existsSync(CONFIG_FILE) ? fs.readFileSync(CONFIG_FILE, 'utf8') : '';
+    const sep = existing && !existing.endsWith('\n') ? '\n' : '';
+    fs.appendFileSync(CONFIG_FILE, `${sep}${key}=${value}\n`, { mode: 0o600 });
+    process.env[key] = value;
+    console.error(`Saved ${key}=${value} to .jaas/config.env`);
+}
+
+function doPreflight() {
+    if (process.env.DIGITALOCEAN_ACCESS_TOKEN) {
+        console.error('Note: ignoring DIGITALOCEAN_ACCESS_TOKEN from your shell; using the saved doctl login instead.');
+    }
+    const context = process.env.JAAS_DO_CONTEXT || 'poker';
+    try {
+        const account = doctl(['account', 'get'], { json: true });
+        console.error(`DigitalOcean: signed in as ${account.email || account.uuid}` +
+            (process.env.JAAS_DO_CONTEXT ? ` (doctl context "${context}")` : ' (doctl\'s current context)'));
+    } catch (err) {
+        fail(`doctl is not signed in${process.env.JAAS_DO_CONTEXT ? ` for context "${context}"` : ''}.\n` +
+            `${err.stderr.trim()}\n\n` +
+            `Fix: make a token at ${DO_TOKENS_URL} (read + update on Apps is enough), then:\n` +
+            `  doctl auth init --context ${context}        # paste the token when asked\n` +
+            (process.env.JAAS_DO_CONTEXT ? '' : `  echo 'JAAS_DO_CONTEXT=${context}' >> .jaas/config.env\n`) +
+            'and run this again.');
+    }
+}
+
+function findApp() {
+    const apps = doctl(['apps', 'list'], { json: true }) || [];
+    const wanted = process.env.JAAS_DO_APP_ID;
+    if (wanted) {
+        const app = apps.find((a) => a.id === wanted);
+        if (!app) fail(`JAAS_DO_APP_ID=${wanted} is not one of this account's apps. Remove it from .jaas/config.env to pick again.`);
+        return app;
+    }
+    const usesTokens = (a) => [a.spec?.envs, ...(a.spec?.services || []).map((c) => c.envs)]
+        .some((envs) => (envs || []).some((e) => e.key === COMMUNITY_JWT_ENV || /^JWT_/.test(e.key)));
+    const matches = apps.filter(usesTokens);
+    const pick = matches.length === 1 ? matches[0] : apps.length === 1 ? apps[0] : null;
+    if (!pick) {
+        fail('Could not tell which app is the poker table. Set it once:\n' +
+            apps.map((a) => `  echo 'JAAS_DO_APP_ID=${a.id}' >> .jaas/config.env    # ${a.spec?.name} ${a.live_url || ''}`).join('\n'));
+    }
+    appendConfig('JAAS_DO_APP_ID', pick.id);
+    return pick;
+}
+
+function confirm(question) {
+    if (!process.stdin.isTTY) fail('Not a terminal, so cannot ask for confirmation. Pass --yes to go ahead.');
+    const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+    return new Promise((resolve) => rl.question(question, (a) => { rl.close(); resolve(/^y(es)?$/i.test(a.trim())); }));
+}
+
+async function cmdRotate(values) {
+    // 1. Everything that can fail cheaply, before anything changes
+    if (!values.yes && !values['dry-run'] && !process.stdin.isTTY) {
+        fail('Not a terminal, so cannot ask before deploying. Pass --yes to go ahead.');
+    }
+    doPreflight();
+    const app = findApp();
+    const name = app.spec?.name || app.id;
+    const url = app.live_url || (app.default_ingress ? app.default_ingress : '');
+    console.error(`App: ${name} ${url}`);
+
+    // 2. Sign, and build the new spec
+    const { tokens, expiresAt, out, publicKey } = cmdSign({ ...values, stdout: false });
+    const live = doctl(['apps', 'spec', 'get', app.id, '--format', 'json']);
+    const specFile = path.join(SECRETS_DIR, 'app-spec.json');
+    writeSecret(specFile, JSON.stringify(patchDoSpec(JSON.parse(live), tokens), null, 2) + '\n');
+
+    if (values['dry-run']) {
+        console.error(`\nDry run: nothing deployed. New spec is in ${path.relative(process.cwd(), specFile)}.`);
+        return;
+    }
+
+    // 3. Deploy
+    if (!values.yes) {
+        const ok = await confirm(`\nThis redeploys ${name}, which ends any game in progress and logs everyone out.\n` +
+            `Deploy ${Object.keys(tokens).length} new tokens (valid until ${expiresAt.slice(0, 16).replace('T', ' ')} UTC)? [y/N] `);
+        if (!ok) {
+            console.error(`Stopped. Nothing deployed. The new tokens are in ${path.relative(process.cwd(), out)} if you want them.`);
+            return;
+        }
+    }
+    console.error(`\nUpdating ${name}${values['no-wait'] ? '' : ' and waiting for the deploy (a few minutes)'}...`);
+    doctl(['apps', 'update', app.id, '--spec', specFile, ...(values['no-wait'] ? [] : ['--wait'])], { inherit: true });
+
+    // 4. Confirm it took
+    console.error('');
+    cmdCheck({ publicKeyObject: publicKey }, out);
+    if (url && !values['no-wait']) {
+        try {
+            const res = await fetch(new URL('/api/health', url));
+            console.error(`\n${url}/api/health → ${res.status}`);
+        } catch (err) {
+            console.error(`\nCould not reach ${url}/api/health: ${err.message}`);
+        }
+    }
+    console.error(`\nDone. Next rotation due before ${expiresAt.slice(0, 10)}. Open the video drawer once to confirm.`);
 }
 
 function cmdCheck(values, file) {
@@ -306,7 +448,8 @@ function cmdCheck(values, file) {
         console.error(`Reading ${path.relative(process.cwd(), source)}`);
         env = parseEnvFile(fs.readFileSync(source, 'utf8'));
     }
-    const publicKey = values['public-key'] ? crypto.createPublicKey(fs.readFileSync(values['public-key'])) : null;
+    const publicKey = values.publicKeyObject ||
+        (values['public-key'] ? crypto.createPublicKey(fs.readFileSync(values['public-key'])) : null);
     const expected = [...PLAYERS.map((p) => jwtEnvName(p.user_name)), COMMUNITY_JWT_ENV];
     const now = Date.now() / 1000;
     const rows = [];
@@ -358,6 +501,9 @@ function main() {
             'do-spec-out': { type: 'string' },
             'public-key': { type: 'string' },
             'from-env': { type: 'boolean' },
+            yes: { type: 'boolean', short: 'y' },
+            'dry-run': { type: 'boolean' },
+            'no-wait': { type: 'boolean' },
             help: { type: 'boolean', short: 'h' }
         }
     });
@@ -366,15 +512,14 @@ function main() {
     if (command === 'keygen') return cmdKeygen(values);
     if (command === 'sign') return cmdSign(values);
     if (command === 'check') return cmdCheck(values, arg);
+    if (command === 'rotate') return cmdRotate(values);
     fail(`Unknown command "${command}". Try: npm run jaas -- help`);
 }
 
 if (require.main === module) {
-    try {
-        main();
-    } catch (err) {
-        fail(err.message);
-    }
+    Promise.resolve()
+        .then(main)
+        .catch((err) => fail(err.message));
 }
 
 module.exports = { buildClaims, signJwt, decodeJwt, parseExpiry, patchDoSpec };

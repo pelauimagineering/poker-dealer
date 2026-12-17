@@ -11,7 +11,8 @@
     "test": "node --test test/*.test.js",
     "build": "vite build",
     "build:watch": "vite build --watch",
-    "jaas": "node scripts/jaas-tokens.js"
+    "jaas": "node scripts/jaas-tokens.js",
+    "jaas:rotate": "node scripts/jaas-tokens.js rotate"
   },
   "keywords": [
     "poker",
